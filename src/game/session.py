@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-def create_initial_state(blue_picks, red_picks, *, starting_gold):
+def create_initial_state(blue_picks, red_picks, *, starting_gold, objectives=None):
     """create the 00:00 game state after both teams select champions"""
     for team, picks in (("Blue", blue_picks), ("Red", red_picks)):
         if not isinstance(picks, (list, tuple)) or len(picks) != 5:
@@ -29,7 +29,7 @@ def create_initial_state(blue_picks, red_picks, *, starting_gold):
         "red_champion_ids": list(red_picks),
         "blue": starting_stats.copy(),
         "red": starting_stats.copy(),
-        "objective_availability": {},
+        "objective_availability": dict(objectives) if objectives is not None else {},
     }
 
 def advance_to(state, target_seconds, *, gold_per_second):

@@ -1,0 +1,134 @@
+{
+  "id": "three_events",
+  "version": "1",
+  "starting_gold": 2500,
+  "gold_per_second": 33,
+  "end_seconds": 1920,
+  "objectives": {
+    "first_dragon": true,
+    "red_mid_tower": true,
+    "baron": true
+  },
+  "events": [
+    {
+      "id": "early_dragon",
+      "starts_at_seconds": 300,
+      "ends_at_seconds": 360,
+      "objective": "first_dragon",
+      "actions": [
+        {
+          "id": "contest_dragon",
+          "success_chance": 0.60,
+          "success": {
+            "duration_seconds": 30,
+            "blue": {"dragons_secured": 1, "kills": 1, "total_gold": 500},
+            "red": {},
+            "objectives_taken": ["first_dragon"]
+          },
+          "failure": {
+            "duration_seconds": 35,
+            "blue": {},
+            "red": {"dragons_secured": 1, "kills": 1, "total_gold": 500},
+            "objectives_taken": ["first_dragon"]
+          }
+        },
+        {
+          "id": "give_dragon_and_farm",
+          "success_chance": 0.85,
+          "success": {
+            "duration_seconds": 25,
+            "blue": {"total_gold": 300},
+            "red": {"dragons_secured": 1, "total_gold": 200},
+            "objectives_taken": ["first_dragon"]
+          },
+          "failure": {
+            "duration_seconds": 25,
+            "blue": {},
+            "red": {"dragons_secured": 1, "total_gold": 200},
+            "objectives_taken": ["first_dragon"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "mid_tower",
+      "starts_at_seconds": 840,
+      "ends_at_seconds": 900,
+      "objective": "red_mid_tower",
+      "actions": [
+        {
+          "id": "push_mid_tower",
+          "success_chance": 0.65,
+          "success": {
+            "duration_seconds": 35,
+            "blue": {"towers_destroyed": 1, "total_gold": 600},
+            "red": {},
+            "objectives_taken": ["red_mid_tower"]
+          },
+          "failure": {
+            "duration_seconds": 40,
+            "blue": {},
+            "red": {"kills": 1, "total_gold": 300},
+            "objectives_taken": []
+          }
+        },
+        {
+          "id": "defend_mid",
+          "success_chance": 0.85,
+          "success": {
+            "duration_seconds": 25,
+            "blue": {"total_gold": 250},
+            "red": {},
+            "objectives_taken": []
+          },
+          "failure": {
+            "duration_seconds": 25,
+            "blue": {},
+            "red": {"total_gold": 150},
+            "objectives_taken": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "late_baron",
+      "starts_at_seconds": 1500,
+      "ends_at_seconds": 1560,
+      "objective": "baron",
+      "actions": [
+        {
+          "id": "start_baron",
+          "success_chance": 0.55,
+          "success": {
+            "duration_seconds": 40,
+            "blue": {"barons_secured": 1, "total_gold": 900},
+            "red": {},
+            "objectives_taken": ["baron"]
+          },
+          "failure": {
+            "duration_seconds": 45,
+            "blue": {},
+            "red": {"barons_secured": 1, "kills": 1, "total_gold": 1200},
+            "objectives_taken": ["baron"]
+          }
+        },
+        {
+          "id": "pressure_side_lanes",
+          "success_chance": 0.80,
+          "success": {
+            "duration_seconds": 35,
+            "blue": {"total_gold": 500},
+            "red": {},
+            "objectives_taken": []
+          },
+          "failure": {
+            "duration_seconds": 35,
+            "blue": {},
+            "red": {"total_gold": 250},
+            "objectives_taken": []
+          }
+        }
+      ]
+    }
+  ]
+}

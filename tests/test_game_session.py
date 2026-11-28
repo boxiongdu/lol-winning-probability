@@ -84,3 +84,18 @@ class InitialStateTests(unittest.TestCase):
         self.assertEqual(state["blue_champion_ids"], [1, 2, 3, 4, 5])
         self.assertEqual(state["elapsed_seconds"], 0)
         self.assertEqual(state["blue"]["total_gold"], 2500)
+
+    def test_initial_state_copies_starting_objectives(self):
+        objectives = {"first_dragon": True}
+        state = create_initial_state(
+            [1, 2, 3, 4, 5],
+            [6, 7, 8, 9, 10],
+            starting_gold=2500,
+            objectives=objectives,
+        )
+
+        self.assertTrue(state["objective_availability"]["first_dragon"])
+
+        state["objective_availability"]["first_dragon"] = False
+
+        self.assertTrue(objectives["first_dragon"])
