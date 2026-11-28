@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 def create_initial_state(blue_picks, red_picks, *, starting_gold):
     """create the 00:00 game state after both teams select champions"""
     for team, picks in (("Blue", blue_picks), ("Red", red_picks)):
@@ -29,3 +31,24 @@ def create_initial_state(blue_picks, red_picks, *, starting_gold):
         "red": starting_stats.copy(),
         "objective_availability": {},
     }
+
+def advance_to(state, target_seconds, *, gold_per_second):
+    """advance to later whole second and award equal passive gold"""
+    current_seconds = state["elapsed_seconds"]
+
+    if type(target_seconds) is not int or target_seconds <= current_seconds:
+        raise ValueError("Target time must be a whole second after the current time")
+
+    if type(gold_per_second) is not int or gold_per_second < 0:
+        raise ValueError("Gold per second must be a nonnegative integer")
+
+    seconds_passed = target_seconds - current_seconds
+    gold_earned = seconds_passed * gold_per_second
+
+    next_state = deepcopy(state)
+    next_state["elapsed_seconds"] = target_seconds
+
+    for team in ("blue", "red"):
+        next_state[team]["total_gold"] += gold_earned
+
+    return next_state
