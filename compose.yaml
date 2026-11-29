@@ -1,12 +1,15 @@
-# Local development stack. All ports bind to 127.0.0.1 only.
-#   docker compose up -d --wait db        # database only (Member A runbook)
-#   docker compose up -d --build          # database + game app + Airflow
+# Local stack. All ports bind to 127.0.0.1 only. No internet or Riot key needed
+# once images are built: the game uses the committed model bundle.
+#   docker compose up -d --wait db                 # database only (Member A runbook)
+#   docker compose up -d --build --wait db app     # play: database + game
+#   docker compose up -d --build                   # everything, including Airflow
 # App: http://localhost:8501   Airflow: http://localhost:8080
 x-project-env: &project-env
   DATABASE_URL: postgresql://rift:${POSTGRES_PASSWORD:-rift_local}@db:5432/rift
   PYTHONPATH: /opt/rift
   RIFT_ROOT: /opt/rift
-  RANDOM_SEED: ${RANDOM_SEED:-42}
+  MODELS_DIR: /opt/rift/models
+  PIPELINE_LOG_PATH: /opt/rift/logs/pipeline_runs.jsonl
 
 services:
   db:
@@ -35,6 +38,9 @@ services:
       - .:/opt/rift
     ports:
       - "127.0.0.1:8501:8501"
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')"]
       interval: 10s
