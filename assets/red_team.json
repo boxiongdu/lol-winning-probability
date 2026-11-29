@@ -1,0 +1,27 @@
+{
+ "version": "red-team-v1",
+ "champion_catalog": "ddragon-16.23.1",
+ "note": "Display roles only; B's encoder has no role order. Chosen from the most frequent champions in B's champion_v1 training data so the opening prediction carries no sparse-champion warning.",
+ "champions": [
+  {
+   "id": 126,
+   "role": "Top"
+  },
+  {
+   "id": 64,
+   "role": "Jungle"
+  },
+  {
+   "id": 134,
+   "role": "Mid"
+  },
+  {
+   "id": 202,
+   "role": "Bot"
+  },
+  {
+   "id": 111,
+   "role": "Support"
+  }
+ ]
+}

@@ -1,11 +1,12 @@
-"""Rift Decisions batch pipeline (Member D wires A's and B's task functions).
+"""Rift Decisions batch pipeline (Member D wires A's data tasks and B's training).
 
-init_db -> ingest -> check_training_data -> train_candidate -> publish_model
+init_db -> ingest -> audit -> export_dataset -> train_bundle -> validate_bundle -> publish_bundle
+                                                                                 \-> summarize (always)
 
-Airflow records each task's status, duration and errors; every task also returns
-its record counts / metrics as XCom. Publication happens only after the
-candidate passes validation, and the previous model is archived first. The
-interactive game is not orchestrated here: the app reads the published model.
+Airflow shows each task's status, duration and error; each task also returns
+its counts as XCom and appends a row to logs/pipeline_runs.jsonl, which the app
+sidebar reads. A failed validation stops before publish_bundle, so the
+previously published bundle stays in place. Gameplay is not orchestrated here.
 """
 from __future__ import annotations
 
@@ -28,53 +29,89 @@ from airflow.exceptions import AirflowSkipException
 
 import rift_tasks
 
+TASKS = ["init_db", "ingest", "audit", "export_dataset", "train_bundle", "validate_bundle", "publish_bundle"]
+
+
+def _ctx():
+    context = get_current_context()
+    return context["params"], context["run_id"]
+
 
 @dag(
     dag_id="rift_pipeline",
-    description="Riot ingestion -> PostgreSQL -> features/model -> validated publish",
+    description="A: ingest + audit -> B: dataset + opening/in-game training -> D: validate + publish bundle",
     schedule=None,  # triggered manually for the course project
     start_date=datetime(2026, 11, 1),
     catchup=False,
     max_active_runs=1,  # A's collector must be the only writer per database/region
     default_args={"retries": 1, "retry_delay": timedelta(minutes=2)},
     params={
-        "ingest_mode": Param("auto", enum=["auto", "collect", "rebuild", "fixture"],
-                             description="auto = collect if RIOT_API_KEY and seeds exist, else rebuild"),
-        "target_matches": Param(100, type="integer", minimum=1),
-        "min_matches": Param(10, type="integer", minimum=4,
-                             description="Skip training below this many eligible matches"),
-        "require_beats_baseline": Param(True, type="boolean"),
+        "ingest_mode": Param("skip", enum=["skip", "rebuild", "collect", "challenger", "fixture"],
+                             description="skip = use the database as restored/collected"),
+        "sample_id": Param(rift_tasks.DEFAULT_SAMPLE_ID, type="string",
+                           description="A's frozen sampling_runs UUID to train on"),
+        "min_matches": Param(100, type="integer", minimum=10),
+        "max_opening_excess": Param(0.0, type="number", minimum=0,
+                                    description="Allowed opening validation log-loss excess over baseline"),
+        "min_in_game_gain": Param(0.02, type="number", minimum=0,
+                                  description="In-game validation log loss must beat the baseline by this much"),
+        "start_date": Param("", type="string", description="challenger mode only, UTC YYYY-MM-DD"),
+        "end_date": Param("", type="string", description="challenger mode only, exclusive"),
     },
-    tags=["rift", "week8"],
+    tags=["rift", "week9"],
 )
 def rift_pipeline():
     @task
     def init_db() -> dict:
-        return rift_tasks.init_db()
+        _, run_id = _ctx()
+        return rift_tasks.init_db(run_id=run_id)
 
     @task(retries=0)  # A's CLI already retries HTTP and resumes; avoid duplicate API bursts
     def ingest(_db: dict) -> dict:
-        params = get_current_context()["params"]
-        return rift_tasks.ingest(params["ingest_mode"], target=params["target_matches"])
+        p, run_id = _ctx()
+        return rift_tasks.ingest(p["ingest_mode"], run_id=run_id,
+                                 start_date=p["start_date"] or None, end_date=p["end_date"] or None)
 
     @task
-    def check_training_data(_ingested: dict) -> dict:
-        params = get_current_context()["params"]
+    def audit(_ingested: dict) -> dict:
+        p, run_id = _ctx()
         try:
-            return rift_tasks.check_training_data(params["min_matches"])
+            return rift_tasks.audit(p["sample_id"], p["min_matches"], run_id=run_id)
         except rift_tasks.NotEnoughData as exc:
             raise AirflowSkipException(str(exc)) from exc
 
     @task
-    def train_candidate(_checked: dict) -> dict:
-        return rift_tasks.train_candidate(get_current_context()["run_id"])
+    def export_dataset(_audit: dict) -> dict:
+        p, run_id = _ctx()
+        return rift_tasks.export_dataset(p["sample_id"], run_id=run_id)
 
-    @task
-    def publish_model(trained: dict) -> dict:
-        params = get_current_context()["params"]
-        return rift_tasks.publish_model(trained["candidate_path"], params["require_beats_baseline"])
+    @task(retries=0)
+    def train_bundle(dataset: dict) -> dict:
+        _, run_id = _ctx()
+        return rift_tasks.train_bundle(dataset["path"], run_id=run_id)
 
-    publish_model(train_candidate(check_training_data(ingest(init_db()))))
+    @task(retries=0)
+    def validate_bundle(trained: dict) -> dict:
+        p, run_id = _ctx()
+        result = rift_tasks.validate_bundle(trained["candidate"], run_id=run_id,
+                                            max_opening_excess=p["max_opening_excess"],
+                                            min_in_game_gain=p["min_in_game_gain"])
+        return {"candidate": trained["candidate"], **result}
+
+    @task(retries=0)
+    def publish_bundle(validated: dict) -> dict:
+        p, run_id = _ctx()
+        return rift_tasks.publish_bundle(validated["candidate"], run_id=run_id,
+                                         max_opening_excess=p["max_opening_excess"],
+                                         min_in_game_gain=p["min_in_game_gain"])
+
+    @task(trigger_rule="all_done")
+    def summarize(_published) -> dict:
+        _, run_id = _ctx()
+        return rift_tasks.summarize_run(run_id, TASKS)
+
+    published = publish_bundle(validate_bundle(train_bundle(export_dataset(audit(ingest(init_db()))))))
+    summarize(published)
 
 
 rift_pipeline()

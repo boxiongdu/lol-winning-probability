@@ -1,122 +1,158 @@
-"""Member D: pipeline task wrappers and the publication gate. Airflow is optional."""
+"""Member D: pipeline task wrappers, the bundle gate and atomic publication. Airflow is optional."""
 import importlib.util
 import json
+import shutil
 import sys
-import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import mock
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dags"))
 import rift_tasks  # noqa: E402
-
-HAS_SKLEARN = importlib.util.find_spec("sklearn") is not None
-
-
-def synthetic_artifact():
-    from src.modeling.train import fit
-    rows = [(f"M{i}", i, i % 2, [t, (1 if i % 2 else -1) * (t + 500), 0, 0, 0, 0])
-            for i in range(20) for t in (60, 600)]
-    return json.loads(json.dumps(fit(rows)))
+from app import bundles  # noqa: E402
 
 
-class IngestModeTests(unittest.TestCase):
-    def run_ingest(self, env, **kwargs):
-        calls = []
-
-        def fake_cli(argv):
-            calls.append(argv)
-            return 0, {"status": "success", "metrics": {"accepted": 3}, "database": {}}
-
-        with mock.patch.dict("os.environ", env, clear=False), \
-                mock.patch.object(rift_tasks, "_run_ingestion_cli", side_effect=fake_cli), \
-                mock.patch("src.config.load_environment"):
-            result = rift_tasks.ingest(**kwargs)
-        return result, calls
-
-    def test_auto_without_key_rebuilds_offline(self):
-        result, calls = self.run_ingest({"RIOT_API_KEY": ""}, mode="auto", seeds="/nonexistent.json")
-        self.assertEqual(calls, [["rebuild"]])
-        self.assertEqual(result["mode"], "rebuild")
-
-    def test_auto_with_key_and_seeds_collects(self):
-        with TemporaryDirectory() as tmp:
-            seeds = Path(tmp) / "seeds.json"
-            seeds.write_text("[]")
-            result, calls = self.run_ingest({"RIOT_API_KEY": "x"}, mode="auto", seeds=str(seeds), target=50)
-        self.assertEqual(calls, [["collect", "--seeds", str(seeds), "--target", "50"]])
-        self.assertEqual(result["metrics"], {"accepted": 3})
-
-    def test_collect_without_seeds_fails_clearly(self):
-        with self.assertRaises(rift_tasks.PipelineError):
-            self.run_ingest({"RIOT_API_KEY": "x"}, mode="collect", seeds="/nonexistent.json")
-
-    def test_cli_failure_raises(self):
-        with mock.patch("src.ingestion.__main__.main", return_value=1):
-            with self.assertRaises(rift_tasks.PipelineError):
-                rift_tasks._run_ingestion_cli(["rebuild"])
+@pytest.fixture
+def models(tmp_path, monkeypatch):
+    target = tmp_path / "models"
+    shutil.copytree(ROOT / "models" / "champion_v1", target / "champion_v1")
+    shutil.copytree(ROOT / "models" / "champion_v1", target / "candidates" / "run1")
+    monkeypatch.setenv("MODELS_DIR", str(target))
+    monkeypatch.setenv("PIPELINE_LOG_PATH", str(tmp_path / "runs.jsonl"))
+    return target
 
 
-@unittest.skipUnless(HAS_SKLEARN, "scikit-learn not installed")
-class PublishGateTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.candidate = self.dir / "candidate.json"
-        self.candidate.write_text(json.dumps(synthetic_artifact()))
-        self.published = self.dir / "week8.json"
-        self.published.write_text((ROOT / "models" / "week8.json").read_text())
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_valid_candidate_is_published_and_previous_archived(self):
-        old = self.published.read_text()
-        result = rift_tasks.publish_model(self.candidate, published=self.published)
-        self.assertEqual(self.published.read_text(), self.candidate.read_text())
-        self.assertEqual(Path(result["archived_previous"]).read_text(), old)
-        self.assertTrue(0 <= result["sample_p_blue"] <= 1)
-        self.assertEqual(sum(result["split_matches"].values()), 20)
-
-    def test_overlapping_splits_block_publication(self):
-        bad = json.loads(self.candidate.read_text())
-        bad["splits"]["test"].append(bad["splits"]["train"][0])
-        self.candidate.write_text(json.dumps(bad))
-        before = self.published.read_text()
-        with self.assertRaisesRegex(rift_tasks.PipelineError, "in both"):
-            rift_tasks.publish_model(self.candidate, published=self.published)
-        self.assertEqual(self.published.read_text(), before)
-
-    def test_wrong_feature_order_blocks_publication(self):
-        bad = json.loads(self.candidate.read_text())
-        bad["features"] = list(reversed(bad["features"]))
-        self.candidate.write_text(json.dumps(bad))
-        with self.assertRaises(rift_tasks.PipelineError):
-            rift_tasks.validate_model(self.candidate)
-
-    def test_worse_than_baseline_blocks_unless_allowed(self):
-        bad = json.loads(self.candidate.read_text())
-        bad["metrics"]["validation"]["logistic"]["log_loss"] = 9.0
-        self.candidate.write_text(json.dumps(bad))
-        with self.assertRaisesRegex(rift_tasks.PipelineError, "baseline"):
-            rift_tasks.validate_model(self.candidate)
-        rift_tasks.validate_model(self.candidate, require_beats_baseline=False)
+def rewrite(path: Path, edit) -> None:
+    data = json.loads(path.read_text())
+    edit(data)
+    path.write_text(json.dumps(data))
+    sums = json.loads((path.parent / "checksums.json").read_text())
+    sums[path.name] = rift_tasks._sha256(path)
+    (path.parent / "checksums.json").write_text(json.dumps(sums))
 
 
-@unittest.skipUnless(importlib.util.find_spec("airflow"), "Airflow not installed")
-class DagStructureTests(unittest.TestCase):
-    def test_dag_imports_with_expected_order(self):
-        from airflow.models.dagbag import DagBag
+# ------------------------------------------------------------------ ingest
+@pytest.mark.parametrize("mode, env, expected", [
+    ("skip", {}, ["status"]),
+    ("rebuild", {}, ["rebuild"]),
+    ("fixture", {}, ["load-fixture", "--directory", str(rift_tasks.SAMPLE_DIR)]),
+])
+def test_ingest_modes_call_member_a_cli(mode, env, expected, tmp_path, monkeypatch):
+    monkeypatch.setenv("PIPELINE_LOG_PATH", str(tmp_path / "runs.jsonl"))
+    calls = []
+    with mock.patch.dict("os.environ", env), mock.patch("src.config.load_environment"), \
+            mock.patch.object(rift_tasks, "_run_ingestion_cli",
+                              side_effect=lambda argv: calls.append(argv) or (0, {"status": "success"})):
+        rift_tasks.ingest(mode, run_id="r")
+    assert calls == [expected]
 
-        bag = DagBag(dag_folder=str(ROOT / "dags"), include_examples=False)
-        self.assertEqual(bag.import_errors, {})
-        dag = bag.get_dag("rift_pipeline")
-        order = ["init_db", "ingest", "check_training_data", "train_candidate", "publish_model"]
-        self.assertEqual(set(dag.task_ids), set(order))
-        for upstream, downstream in zip(order, order[1:]):
-            self.assertIn(downstream, dag.get_task(upstream).downstream_task_ids)
+
+def test_api_modes_need_key_and_inputs(tmp_path, monkeypatch):
+    monkeypatch.setenv("PIPELINE_LOG_PATH", str(tmp_path / "runs.jsonl"))
+    monkeypatch.delenv("RIOT_API_KEY", raising=False)
+    with mock.patch("src.config.load_environment"):
+        with pytest.raises(rift_tasks.PipelineError, match="start_date"):
+            rift_tasks.ingest("challenger", run_id="r")
+        with pytest.raises(rift_tasks.PipelineError, match="RIOT_API_KEY"):
+            rift_tasks.ingest("challenger", run_id="r", start_date="2026-11-01", end_date="2026-11-08")
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_cli_failure_raises():
+    with mock.patch("src.ingestion.__main__.main", return_value=1):
+        with pytest.raises(rift_tasks.PipelineError):
+            rift_tasks._run_ingestion_cli(["rebuild"])
+
+
+# -------------------------------------------------------------------- gate
+def test_committed_bundle_passes_gate(models):
+    result = rift_tasks.validate_bundle_dir(models / "candidates" / "run1")
+    assert result["split_matches"] == {"train": 1710, "validation": 367, "test": 366}
+    assert result["validation_log_loss"]["in_game"] < result["validation_log_loss"]["in_game_baseline"]
+    assert 0 <= result["smoke_game"]["final_p_blue"] <= 1
+
+
+def test_tampered_file_fails_checksum(models):
+    path = models / "candidates" / "run1" / "metrics.json"
+    path.write_text(path.read_text().replace("0.", "0.0", 1))
+    with pytest.raises(rift_tasks.PipelineError, match="checksum"):
+        rift_tasks.validate_bundle_dir(path.parent)
+
+
+def test_match_in_two_splits_fails(models):
+    path = models / "candidates" / "run1" / "split_manifest.json"
+    rewrite(path, lambda m: m["splits"]["test"].append(m["splits"]["train"][0]))
+    with pytest.raises(rift_tasks.PipelineError, match="in both"):
+        rift_tasks.validate_bundle_dir(path.parent)
+
+
+def test_model_not_beating_baseline_fails(models):
+    path = models / "candidates" / "run1" / "metrics.json"
+
+    def worse(m):
+        m["metrics"]["validation"]["in_game"]["champion"]["match_weighted"]["log_loss"] = 0.69
+    rewrite(path, worse)
+    with pytest.raises(rift_tasks.PipelineError, match="below baseline"):
+        rift_tasks.validate_bundle_dir(path.parent)
+
+
+def test_broken_bundle_fails(models):
+    path = models / "candidates" / "run1" / "bundle.json"
+    rewrite(path, lambda b: b["models"]["in_game"].update(intercept=99.0))  # version id no longer matches
+    with pytest.raises(rift_tasks.PipelineError, match="does not load"):
+        rift_tasks.validate_bundle_dir(path.parent)
+
+
+# ----------------------------------------------------------------- publish
+def test_publish_swaps_pointer_and_keeps_history(models):
+    before = bundles.published_bundle_path()
+    assert before == models / "champion_v1" / "bundle.json"
+    result = rift_tasks.publish_bundle(str(models / "candidates" / "run1"), run_id="r1")
+    now = bundles.published_bundle_path()
+    assert now != before and now.is_file() and "bundles" in now.parts
+    assert result["previous"] == "champion_v1/bundle.json"
+    history = (models / "published_history.jsonl").read_text().splitlines()
+    assert json.loads(history[-1])["bundle"] == "champion_v1/bundle.json"
+    again = rift_tasks.publish_bundle(str(models / "candidates" / "run1"), run_id="r2")  # idempotent
+    assert again["bundle"] == result["bundle"]
+
+
+def test_failed_validation_keeps_published_bundle(models):
+    rift_tasks.publish_bundle(str(models / "candidates" / "run1"), run_id="good")
+    pointer = (models / "published.json").read_text()
+    bad = models / "candidates" / "bad"
+    shutil.copytree(models / "candidates" / "run1", bad)
+    (bad / "bundle.json").write_text("{}")
+    with pytest.raises(rift_tasks.PipelineError):
+        rift_tasks.publish_bundle(str(bad), run_id="bad")
+    assert (models / "published.json").read_text() == pointer
+
+
+# -------------------------------------------------------- run bookkeeping
+def test_tasks_record_status_duration_counts_and_errors(models, tmp_path):
+    rift_tasks.validate_bundle(str(models / "candidates" / "run1"), run_id="R")
+    with pytest.raises(rift_tasks.PipelineError):
+        rift_tasks.validate_bundle(str(tmp_path / "missing"), run_id="R2")
+    rows = [json.loads(line) for line in (tmp_path / "runs.jsonl").read_text().splitlines()]
+    ok, bad = rows
+    assert ok["state"] == "success" and ok["duration_seconds"] >= 0 and ok["result"]["split_matches"]
+    assert bad["state"] == "failed" and "Error" in bad["error"]
+    summary = rift_tasks.summarize_run("R", ["validate_bundle", "publish_bundle"])
+    assert summary["state"] == "incomplete"
+    assert summary["tasks"]["publish_bundle"] == {"state": "not_run"}
+    assert rift_tasks.summarize_run("R2", ["validate_bundle"])["state"] == "failed"
+
+
+@pytest.mark.skipif(importlib.util.find_spec("airflow") is None, reason="Airflow not installed")
+def test_dag_imports_with_expected_order():
+    from airflow.models.dagbag import DagBag
+
+    bag = DagBag(dag_folder=str(ROOT / "dags"), include_examples=False)
+    assert bag.import_errors == {}
+    dag = bag.get_dag("rift_pipeline")
+    order = ["init_db", "ingest", "audit", "export_dataset", "train_bundle", "validate_bundle", "publish_bundle"]
+    assert set(dag.task_ids) == set(order) | {"summarize"}
+    for upstream, downstream in zip(order, order[1:]):
+        assert downstream in dag.get_task(upstream).downstream_task_ids
+    assert dag.get_task("summarize").trigger_rule == "all_done"

@@ -6,7 +6,12 @@ An interactive strategy simulation powered by a win-probability model trained on
 
 ## Project status
 
-**Member A Week 8 implementation.** API ingestion, PostgreSQL storage, normalization, validation, offline rebuild and automated tests are implemented on this branch. Actual 100-match collection requires your Riot key and local seed players. Week 8 handoffs: [A ingestion](docs/member_a_week8.md), [B model](docs/member_b_week8.md), [C game engine](docs/member_c_week8.md), [D app and orchestration](docs/member_d_week8.md).
+Member B's experimental champion-aware opening/in-game models and the 2443-match
+evaluation are available: [API and reproduction](docs/member_b_champion_models.md),
+[measured results](reports/champion_v1.md). Champion features did not demonstrate
+an improvement over the baselines. The Week 9 app uses this bundle (see the Member D Week 9 doc).
+
+**Member A Week 8 implementation.** API ingestion, PostgreSQL storage, normalization, validation, offline rebuild and automated tests are implemented on this branch. Actual 100-match collection requires your Riot key and local seed players. Week 8 handoffs: [A ingestion](docs/member_a_week8.md), [B model](docs/member_b_week8.md), [C game engine](docs/member_c_week8.md), [D app and orchestration](docs/member_d_week8.md); Week 9: [D](docs/member_d_week9.md).
 
 ## Final deliverable
 
@@ -91,15 +96,17 @@ python -m src.ingestion collect --seeds configs/seeds.local.json --target 100
 ```
 
 See the runbook for date filters, resume behavior, tests and expected counts.
-Play the first decision (needs only the committed model):
+Play the full game (champion select, three events, result):
 
 ```bash
-python -m pip install -r requirements-app.txt
+python -m pip install -r requirements.txt -r requirements-app.txt
+docker compose up -d --wait db
 streamlit run app/streamlit_app.py
 ```
 
-Or start everything (database, game at http://localhost:8501, Airflow at
-http://localhost:8080) with `docker compose up -d --build`. See the Member D doc.
+Or start the database and game with `docker compose up -d --build --wait db app`
+(http://localhost:8501), and add Airflow with `docker compose up -d --build`
+(http://localhost:8080). See the [Member D Week 9 doc](docs/member_d_week9.md).
 
 Put your own Riot key in the local `.env`; never commit credentials. The CLI loads the repository `.env` without overriding exported environment variables. Development keys expire; collection stops clearly on authentication errors.
 

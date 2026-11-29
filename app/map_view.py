@@ -6,9 +6,9 @@ Tower and pit positions are approximate and for display only; they are scenario
 metadata, never model inputs (docs/data_contract.md).
 
 The game state only stores tower *counts*, so which towers appear destroyed is
-a display convention (FALL_ORDER) chosen to match the scenario narrative: blue
-starts with one tower (red bot outer) and the dragon event's push targets red
-mid outer.
+a display convention (FALL_ORDER): the three-event scenario's tower is red mid
+outer, so that falls first. Objective pits are coloured by who took them, read
+from objective_availability and the dragon/Baron counts.
 """
 from __future__ import annotations
 
@@ -49,9 +49,9 @@ TOWERS = {
 }
 # Order in which a side's towers are shown as destroyed, per count lost.
 FALL_ORDER = {
-    "red": ["bot_outer", "mid_outer", "top_outer", "bot_inner", "mid_inner", "top_inner",
+    "red": ["mid_outer", "bot_outer", "top_outer", "mid_inner", "bot_inner", "top_inner",
             "bot_inhib", "mid_inhib", "top_inhib", "nexus_bot", "nexus_top"],
-    "blue": ["bot_outer", "top_outer", "mid_outer", "bot_inner", "top_inner", "mid_inner",
+    "blue": ["mid_outer", "bot_outer", "top_outer", "mid_inner", "bot_inner", "top_inner",
              "bot_inhib", "top_inhib", "mid_inhib", "nexus_bot", "nexus_top"],
 }
 NEXUS = {"blue": (1550, 1650), "red": (13300, 13300)}
@@ -59,11 +59,14 @@ DRAGON_PIT = (9866, 4414)
 BARON_PIT = (5007, 10471)
 BLUE_JUNGLE = (7400, 3300)  # where blue's jungler starts the event (display only)
 
-# Where each action of the dragon scenario points on the map.
-ACTION_TARGETS = {
-    "contest_dragon": DRAGON_PIT,
-    "push_mid_tower": (8955, 8510),
+# Where each event of the three-event scenario happens on the map.
+EVENT_TARGETS = {
+    "early_dragon": DRAGON_PIT,
+    "mid_tower": (8955, 8510),
+    "late_baron": BARON_PIT,
 }
+EVENT_OBJECTIVE = {"early_dragon": ("first_dragon", "dragons_secured"),
+                   "late_baron": ("baron", "barons_secured")}
 
 
 def destroyed_towers(state: dict) -> dict[str, set[str]]:
@@ -104,12 +107,20 @@ def _objective_color(taker: str | None) -> str:
     return {"blue": BLUE, "red": RED}.get(taker, NEUTRAL)
 
 
-def build_map(state: dict, last_decision: dict | None = None, pending_event: bool = True,
-              height: int = 560) -> go.Figure:
-    """Return the map for ``state``.
+def _taker(state: dict, objective: str, counter: str) -> str | None:
+    """Who took an objective, from committed state only (None while it is still up)."""
+    if state.get("objective_availability", {}).get(objective, True):
+        return None
+    blue, red = state["blue"][counter], state["red"][counter]
+    return "blue" if blue > red else "red" if red > blue else None
 
-    pending_event highlights the dragon pit and red mid tower before a decision.
-    last_decision (a session decision record) draws the chosen action and outcome.
+
+def build_map(state: dict, next_event_id: str | None = None, last_decision: dict | None = None,
+              height: int = 520) -> go.Figure:
+    """Return the map for a committed ``state``.
+
+    next_event_id highlights where the upcoming event happens.
+    last_decision ({event_id, label, outcome}) draws the last play and its result.
     """
     fig = go.Figure()
     down = destroyed_towers(state)
@@ -134,42 +145,33 @@ def build_map(state: dict, last_decision: dict | None = None, pending_event: boo
             marker=dict(symbol="diamond", size=22, color=color, line=dict(color=INK, width=2)),
             hovertemplate=f"{name} nexus<extra></extra>"))
 
-    # Objective pits: ring colour = team that took the latest one in this session.
-    dragon_taker = None
-    if last_decision:
-        b, a = last_decision["before_state"], last_decision["after_state"]
-        for side in ("blue", "red"):
-            if a[side]["dragons_secured"] > b[side]["dragons_secured"]:
-                dragon_taker = side
-    for (x, y), label, taker, symbol in (
-        (DRAGON_PIT, "Dragon", dragon_taker, "circle"),
-        (BARON_PIT, "Baron", None, "circle"),
-    ):
-        detail = (f"taken by {taker.capitalize()}" if taker else
-                  ("alive: event objective" if label == "Dragon" and pending_event else "alive"))
+    for event_id, (x, y), label in (("early_dragon", DRAGON_PIT, "Dragon"), ("late_baron", BARON_PIT, "Baron")):
+        taker = _taker(state, *EVENT_OBJECTIVE[event_id])
+        up = state.get("objective_availability", {}).get(EVENT_OBJECTIVE[event_id][0], True)
+        detail = f"taken by {taker.capitalize()}" if taker else ("alive" if up else "taken")
         fig.add_trace(go.Scatter(
             x=[x], y=[y], mode="markers+text", showlegend=False,
             text=[label], textposition="bottom center", textfont=dict(color=INK, size=12),
-            marker=dict(symbol=symbol, size=26, color="rgba(0,0,0,0)",
+            marker=dict(symbol="circle", size=26, color="rgba(0,0,0,0)",
                         line=dict(color=_objective_color(taker), width=4)),
             hovertemplate=f"{label} pit<br>{detail}<extra></extra>"))
 
     annotations = []
-    if pending_event:
-        for (x, y), text in ((DRAGON_PIT, "Dragon up"), (ACTION_TARGETS["push_mid_tower"], "Damaged")):
-            annotations.append(dict(x=x, y=y, text=text, showarrow=True, arrowhead=0, ax=40, ay=-34,
-                                    font=dict(color=INK, size=12), arrowcolor=MUTED,
-                                    bgcolor="rgba(20,20,20,0.65)", borderpad=3))
-    if last_decision and last_decision["action_id"] in ACTION_TARGETS:
-        tx, ty = ACTION_TARGETS[last_decision["action_id"]]
+    if next_event_id in EVENT_TARGETS:
+        x, y = EVENT_TARGETS[next_event_id]
+        annotations.append(dict(x=x, y=y, text="Next event", showarrow=True, arrowhead=0, ax=44, ay=-36,
+                                font=dict(color=INK, size=12), arrowcolor=MUTED,
+                                bgcolor="rgba(20,20,20,0.7)", borderpad=3))
+    if last_decision and last_decision.get("event_id") in EVENT_TARGETS:
+        tx, ty = EVENT_TARGETS[last_decision["event_id"]]
         ok = last_decision["outcome"] == "success"
         annotations.append(dict(
             x=tx, y=ty, ax=BLUE_JUNGLE[0], ay=BLUE_JUNGLE[1], axref="x", ayref="y",
             showarrow=True, arrowhead=2, arrowsize=1.2, arrowwidth=3, arrowcolor=BLUE, text=""))
         annotations.append(dict(
-            x=tx, y=ty, text=f"{'✓ Success' if ok else '✗ Failed'}: {last_decision['action_label']}",
-            showarrow=False, yshift=34, font=dict(color=INK, size=13),
-            bgcolor="rgba(20,20,20,0.75)", bordercolor=BLUE if ok else RED, borderwidth=2, borderpad=4))
+            x=tx, y=ty, text=f"{'✓ Success' if ok else '✗ Failed'}: {last_decision['label']}",
+            showarrow=False, yshift=40, font=dict(color=INK, size=13),
+            bgcolor="rgba(20,20,20,0.8)", bordercolor=BLUE if ok else RED, borderwidth=2, borderpad=4))
 
     fig.update_layout(
         shapes=_lane_shapes(), annotations=annotations, height=height,
@@ -183,19 +185,19 @@ def build_map(state: dict, last_decision: dict | None = None, pending_event: boo
     return fig
 
 
-def build_probability_history(history: list[dict], height: int = 220) -> go.Figure:
-    """Blue win probability by decision. One series, so no legend box."""
+def build_probability_history(history: list[dict], height: int = 240) -> go.Figure:
+    """Blue win probability after each committed step. history items: label, clock, p_blue."""
     x = [h["label"] for h in history]
     y = [100 * h["p_blue"] for h in history]
     fig = go.Figure(go.Scatter(
         x=x, y=y, mode="lines+markers+text", line=dict(color=BLUE, width=2),
         marker=dict(size=9, color=BLUE, line=dict(color="#fcfcfb", width=2)),
-        text=[f"{v:.1f}%" for v in y], textposition="top center",
-        customdata=[f"{int(h['elapsed_seconds']) // 60}:{int(h['elapsed_seconds']) % 60:02d}" for h in history],
+        text=[f"{v:.1f}%" for v in y], textposition="top center", cliponaxis=False,
+        customdata=[h["clock"] for h in history],
         hovertemplate="%{x} · %{customdata}<br>Blue win %{y:.1f}%<extra></extra>"))
     fig.add_hline(y=50, line=dict(color="#b5b4ae", width=1, dash="dot"))
     fig.update_layout(
-        height=height, margin=dict(l=8, r=8, t=8, b=8), showlegend=False,
+        height=height, margin=dict(l=8, r=8, t=22, b=8), showlegend=False,
         plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
         yaxis=dict(range=[0, 100], ticksuffix="%", gridcolor="rgba(128,128,128,0.18)", zeroline=False),
         xaxis=dict(showgrid=False),
